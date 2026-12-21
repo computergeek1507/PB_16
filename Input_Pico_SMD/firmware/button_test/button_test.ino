@@ -1,0 +1,522 @@
+#include <Wire.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
+
+#include "OneButton.h"
+
+#include <HTTPClient.h>
+
+#include <WebServer.h>
+#include <StreamString.h>
+
+#include <Preferences.h>
+Preferences preferences;
+
+#define PIN_INPUT1 4
+#define PIN_INPUT2 6
+#define PIN_INPUT3 7
+#define PIN_INPUT4 9
+#define PIN_INPUT5 11
+#define PIN_INPUT6 13
+
+#define PIN_LED_ON 2
+
+//const char* serverIP = "192.168.1.217";
+const int port = 80;
+const char* endpoint = "/api/command";
+
+//const int port = 8266;
+//IPAddress broadcast = IPAddress(224, 0, 1, 3);
+
+#define ARDUINO_WIZNET_ANY_PICO (defined(ARDUINO_WIZNET_5100S_EVB_PICO) || defined(ARDUINO_WIZNET_5100S_EVB_PICO2) || \
+                                 defined(ARDUINO_WIZNET_5500_EVB_PICO) || defined(ARDUINO_WIZNET_5500_EVB_PICO2) || \
+                                 defined(ARDUINO_WIZNET_6300_EVB_PICO) || defined(ARDUINO_WIZNET_6300_EVB_PICO2))
+
+#if ARDUINO_WIZNET_ANY_PICO
+#define WIZNET_RSTn 20
+#define WIZNET_CS   17
+#define WIZNET_INT  21
+
+#if defined(ARDUINO_WIZNET_5100S_EVB_PICO) || defined(ARDUINO_WIZNET_5100S_EVB_PICO2)
+#include <W5100lwIP.h>
+Wiznet5100lwIP eth(WIZNET_CS /* chip select */, SPI, WIZNET_INT /* interrupt */);
+#elif defined(ARDUINO_WIZNET_6300_EVB_PICO) || defined(ARDUINO_WIZNET_6300_EVB_PICO2)
+#include <W6300lwIP.h>
+Wiznet6300lwIP eth(WIZNET_CS /* chip select */, SPI, WIZNET_INT /* interrupt */);
+#else
+#include <W5500lwIP.h>
+Wiznet5500lwIP eth(WIZNET_CS /* chip select */, SPI, WIZNET_INT /* interrupt */);
+#endif
+#endif
+
+#if defined(ARDUINO_RASPBERRY_PI_PICO_W) || defined(ARDUINO_RASPBERRY_PI_PICO_2W)
+#include <WiFi.h>
+String WifiSSID;
+String WifiPassword;
+#endif
+
+#if !(ARDUINO_WIZNET_ANY_PICO || defined(ARDUINO_RASPBERRY_PI_PICO_W) || defined(ARDUINO_RASPBERRY_PI_PICO_2W))
+#error "No network interface available for this board: select a WIZNET5100S/5500/6300 Ethernet board or a Pico W/2W Wi-Fi board."
+#endif
+
+OneButton button1(PIN_INPUT1, true, true);
+OneButton button2(PIN_INPUT2, true, true);
+OneButton button3(PIN_INPUT3, true, true);
+OneButton button4(PIN_INPUT4, true, true);
+OneButton button5(PIN_INPUT5, true, true);
+OneButton button6(PIN_INPUT6, true, true);
+
+#define I2C_SDA_PIN  26
+#define I2C_SCL_PIN  27
+#define WIRE_DEVICE Wire1
+
+#define SCREEN_WIDTH 128 // OLED display width, in pixels
+#define SCREEN_HEIGHT 64 // OLED display height, in pixels
+#define OLED_RESET     -1 // Reset pin # (or -1 if sharing Arduino reset pin)
+#define SCREEN_ADDRESS 0x3C  // Address 0x3C default
+
+String FPP_server;
+String StaticIP;
+String StaticMask;
+String StaticGateway;
+
+Adafruit_SSD1306 display = Adafruit_SSD1306(SCREEN_WIDTH, SCREEN_HEIGHT, &WIRE_DEVICE, OLED_RESET);
+
+WebServer server(80);
+
+void handleRoot() {
+  StreamString temp;
+  temp.reserve(3200); // Preallocate a large chunk to avoid memory fragmentation
+
+  temp.printf(
+    "<!DOCTYPE html><html><head><meta charset='utf-8'>"
+    "<meta name='viewport' content='width=device-width, initial-scale=1'>"
+    "<title>" BOARD_NAME " FPP Buttons</title>"
+    "<style>"
+      ":root{--bg:#0f172a;--panel:#1e293b;--text:#e2e8f0;--accent:#38bdf8;--accent-dark:#0ea5e9;--muted:#94a3b8}"
+      "*{box-sizing:border-box}"
+      "body{margin:0;padding:16px;background:var(--bg);color:var(--text);font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif}"
+      "h1{font-size:1.3rem;margin:0 0 4px}"
+      ".sub{color:var(--muted);font-size:.85rem;margin-bottom:16px}"
+      ".card{background:var(--panel);border-radius:10px;padding:14px 16px;margin-bottom:14px;box-shadow:0 1px 3px rgba(0,0,0,.4)}"
+      ".card h2{font-size:.85rem;margin:0 0 10px;color:var(--accent);text-transform:uppercase;letter-spacing:.04em}"
+      "label{display:block;font-size:.8rem;color:var(--muted);margin-top:8px}"
+      "input[type=text],input[type=password]{width:100%%;padding:8px;margin-top:4px;border-radius:6px;border:1px solid #334155;background:#0f172a;color:var(--text);font-size:.95rem}"
+      "button,input[type=submit]{margin-top:12px;padding:9px 16px;border:none;border-radius:6px;background:var(--accent-dark);color:#fff;font-weight:600;cursor:pointer;font-size:.9rem}"
+      "button:active,input[type=submit]:active{background:var(--accent)}"
+      ".grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}"
+      ".grid form{margin:0}"
+      ".grid button{width:100%%;margin:0;padding:16px 0;font-size:1.2rem}"
+      "dl{margin:0;display:grid;grid-template-columns:auto 1fr;gap:4px 12px;font-size:.9rem}"
+      "dt{color:var(--muted)}"
+      "dd{margin:0}"
+      ".flash{padding:12px 16px;border-radius:8px;margin-bottom:14px;font-weight:600;font-size:.9rem}"
+      ".flash.ok{background:rgba(34,197,94,.15);border:1px solid #22c55e;color:#86efac}"
+      ".flash.fail{background:rgba(239,68,68,.15);border:1px solid #ef4444;color:#fca5a5}"
+    "</style></head><body>"
+    "<h1>FPP Buttons</h1>"
+    "<div class='sub'>" BOARD_NAME " &middot; Free heap: %d bytes</div>",
+    rp2040.getFreeHeap());
+
+  if (server.hasArg("btn") && server.hasArg("result")) {
+    int btn = server.arg("btn").toInt();
+    bool ok = server.arg("result") == "ok";
+    int code = server.arg("code").toInt();
+    if (ok) {
+      temp.printf("<div class='flash ok'>Button %d triggered successfully</div>", btn);
+    } else if (code > 0) {
+      temp.printf("<div class='flash fail'>Button %d failed (HTTP %d)</div>", btn, code);
+    } else {
+      temp.printf("<div class='flash fail'>Button %d failed (connection error %d)</div>", btn, code);
+    }
+  }
+
+#if ARDUINO_WIZNET_ANY_PICO
+  temp.printf(
+    "<div class='card'><h2>Status</h2><dl>"
+    "<dt>Connection</dt><dd>Ethernet</dd>"
+    "<dt>IP Address</dt><dd>%s</dd>"
+    "</dl></div>",
+    eth.connected() ? eth.localIP().toString().c_str() : "not connected");
+#endif
+#if defined(ARDUINO_RASPBERRY_PI_PICO_W) || defined(ARDUINO_RASPBERRY_PI_PICO_2W)
+  {
+    bool isAP = (WiFi.getMode() == WIFI_AP);
+    temp.printf(
+      "<div class='card'><h2>Status</h2><dl>"
+      "<dt>Mode</dt><dd>%s</dd>"
+      "<dt>SSID</dt><dd>%s</dd>"
+      "<dt>IP Address</dt><dd>%s</dd>"
+      "</dl></div>",
+      isAP ? "Access Point (fallback)" : "Station",
+      isAP ? "FPP_Buttons" : WifiSSID.c_str(),
+      (isAP ? WiFi.softAPIP() : WiFi.localIP()).toString().c_str());
+  }
+#endif
+
+  temp.print(
+    "<div class='card'><h2>Manual Trigger</h2><div class='grid'>"
+    "<form action='/trigger'><input type='hidden' name='BTN' value='1'><button>1</button></form>"
+    "<form action='/trigger'><input type='hidden' name='BTN' value='2'><button>2</button></form>"
+    "<form action='/trigger'><input type='hidden' name='BTN' value='3'><button>3</button></form>"
+    "<form action='/trigger'><input type='hidden' name='BTN' value='4'><button>4</button></form>"
+    "<form action='/trigger'><input type='hidden' name='BTN' value='5'><button>5</button></form>"
+    "<form action='/trigger'><input type='hidden' name='BTN' value='6'><button>6</button></form>"
+    "</div></div>");
+
+  temp.printf(
+    "<div class='card'><h2>FPP Server</h2>"
+    "<form action='/get'>"
+    "<label>Server Address</label>"
+    "<input type='text' name='SERVER' value='%s'>"
+    "<input type='submit' value='Save'>"
+    "</form></div>",
+    FPP_server.c_str());
+
+#if defined(ARDUINO_RASPBERRY_PI_PICO_W) || defined(ARDUINO_RASPBERRY_PI_PICO_2W)
+  temp.printf(
+    "<div class='card'><h2>Wi-Fi</h2>"
+    "<form action='/wifi'>"
+    "<label>SSID</label><input type='text' name='SSID' value='%s'>"
+    "<label>Password</label><input type='password' name='PASSWORD' value='%s'>"
+    "<input type='submit' value='Save &amp; Reboot'>"
+    "</form></div>",
+    WifiSSID.c_str(), WifiPassword.c_str());
+#endif
+
+  temp.printf(
+    "<div class='card'><h2>Static IP (blank = DHCP)</h2>"
+    "<form action='/ip'>"
+    "<label>IP Address</label><input type='text' name='ADDRESS' value='%s'>"
+    "<label>Subnet Mask</label><input type='text' name='MASK' value='%s'>"
+    "<label>Gateway</label><input type='text' name='GATEWAY' value='%s'>"
+    "<input type='submit' value='Save &amp; Reboot'>"
+    "</form></div>"
+    "</body></html>",
+    StaticIP.c_str(), StaticMask.c_str(), StaticGateway.c_str());
+
+  server.send(200, "text/html", temp);
+}
+
+void handleNotFound() {
+  String message = "File Not Found\n\n";
+  message += "URI: ";
+  message += server.uri();
+  message += "\nMethod: ";
+  message += (server.method() == HTTP_GET) ? "GET" : "POST";
+  message += "\nArguments: ";
+  message += server.args();
+  message += "\n";
+
+  for (uint8_t i = 0; i < server.args(); i++) {
+    message += " " + server.argName(i) + ": " + server.arg(i) + "\n";
+  }
+  server.send(404, "text/plain", message);
+}
+
+static void handleClick1() {
+  PostToFPP(1);
+}
+
+static void handleClick2() {
+  PostToFPP(2);
+}
+
+static void handleClick3() {
+  PostToFPP(3);
+}
+
+static void handleClick4() {
+  PostToFPP(4);
+}
+
+static void handleClick5() {
+  PostToFPP(5);
+}
+
+static void handleClick6() {
+  PostToFPP(6);
+}
+
+void setup() {
+  button1.attachClick(handleClick1);
+  button2.attachClick(handleClick2);
+  button3.attachClick(handleClick3);
+  button4.attachClick(handleClick4);
+  button5.attachClick(handleClick5);
+  button6.attachClick(handleClick6);
+
+  Serial.begin(115200);
+  delay(5000);
+  Serial.println();
+  Serial.println("Starting Up");
+
+  Wire.begin();
+  WIRE_DEVICE.setSDA(I2C_SDA_PIN);
+  WIRE_DEVICE.setSCL(I2C_SCL_PIN);
+
+  preferences.begin("Button", false);
+
+  FPP_server = preferences.getString("fpp_server", "192.168.5.198");
+  StaticIP = preferences.getString("static_ip", "");
+  StaticMask = preferences.getString("static_mask", "");
+  StaticGateway = preferences.getString("static_gateway", "");
+
+#if defined(ARDUINO_RASPBERRY_PI_PICO_W) || defined(ARDUINO_RASPBERRY_PI_PICO_2W)
+  WifiSSID = preferences.getString("ssid", "");
+  WifiPassword = preferences.getString("password", "");
+#endif
+  display.begin(SSD1306_SWITCHCAPVCC, SCREEN_ADDRESS); // Address 0x3C default
+
+  display.setRotation(2);
+  display.clearDisplay();
+  display.display();
+  display.setTextSize(1);
+  display.setTextColor(SSD1306_WHITE);
+  display.setCursor(0,0);
+  display.display(); // actually display all of the above
+
+  display.clearDisplay();
+  display.setCursor(0, 0);
+
+  display.print("Attempting to connect to network...");
+  display.display();
+
+#if ARDUINO_WIZNET_ANY_PICO
+  SPI.setRX(16);
+  SPI.setCS(17);
+  SPI.setSCK(18);
+  SPI.setTX(19);
+
+  // get the chip out of reset
+  pinMode(WIZNET_RSTn, OUTPUT);
+  digitalWrite(WIZNET_RSTn, LOW);
+  delayMicroseconds(500);
+  digitalWrite(WIZNET_RSTn, HIGH);
+  delay(1);
+  Serial.println("Starting Ethernet port");
+
+  if(!StaticIP.isEmpty()) {
+    IPAddress ip;
+    ip.fromString(StaticIP);
+    IPAddress gw;
+    gw.fromString(StaticGateway);
+    IPAddress mask;
+    mask.fromString(StaticMask);
+    eth.config(ip, gw, mask, gw);
+  }
+  // Start the Ethernet port
+  if (!eth.begin()) {
+    Serial.println("No wired Ethernet hardware detected. Check pinouts, wiring.");
+    display.setCursor(0,16);
+    display.print("No wired Ethernet hardware detected");
+    display.display();
+    while (1) {
+      delay(1000);
+    }
+  }
+
+  while (!eth.connected()) {
+    Serial.print(".");
+    delay(500);
+  }
+
+  Serial.println("");
+  Serial.println("Ethernet connected");
+  Serial.println("IP address: ");
+  Serial.println(eth.localIP());
+  display.clearDisplay();
+  display.setCursor(0,0);
+  display.print("IP:");
+  display.print(eth.localIP());
+#endif
+#if defined(ARDUINO_RASPBERRY_PI_PICO_W) || defined(ARDUINO_RASPBERRY_PI_PICO_2W)
+ if(!StaticIP.isEmpty())
+ {
+  IPAddress ip;
+  ip.fromString(StaticIP);
+  IPAddress gw;
+  gw.fromString(StaticGateway);
+  IPAddress mask;
+  mask.fromString(StaticMask);
+  WiFi.config(ip, gw, mask, gw);
+ }
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WifiSSID.c_str(), WifiPassword.c_str());
+
+  // Wait for connection
+  if (WiFi.waitForConnectResult(30000) != WL_CONNECTED) {
+    Serial.println("Unable to connect to network...");
+    display.clearDisplay();
+    display.setCursor(0,0);
+    display.print("Unable to connect to network");
+    display.display();
+    WiFi.mode(WIFI_AP);
+    WiFi.softAPConfig(IPAddress(192, 168, 4, 1), IPAddress(192, 168, 4, 1),IPAddress(255, 255, 255, 0) );
+    WiFi.softAP("FPP_Buttons", "password");
+    //delay(10000);
+    //rp2040.reboot();
+  }
+  Serial.println("Wifi connected");
+  Serial.println("IP address: ");
+  Serial.println(WiFi.localIP());
+    display.clearDisplay();
+  display.setCursor(0,0);
+  display.print("SSID:");
+  display.print(WifiSSID);
+  display.setCursor(0,16);
+  display.print("IP:");
+  display.print(WiFi.localIP());
+#endif
+  display.setCursor(0,32);
+  display.print("FPP:");
+  display.print(FPP_server);
+  display.display();
+
+  server.on("/", handleRoot);
+  server.on("/inline", []() {
+    server.send(200, "text/plain", "this works as well");
+  });
+  server.on("/get",HTTPMethod::HTTP_GET, []() {
+    if (server.hasArg("SERVER") ) {
+      FPP_server = server.arg("SERVER");
+      preferences.putString("fpp_server", FPP_server);
+      Serial.println(FPP_server);
+      //server.send(200, "text/plain", "this works as well" + FPP_server);
+      server.sendHeader("Location","/");        // Add a header to respond with a new location for the browser to go to the home page again
+      server.send(303);
+      display.fillRect(0, 32, 128, 32, BLACK);
+      display.setCursor(0,32);
+      display.print("FPP:");
+      display.print(FPP_server);
+      display.display();
+    }
+    server.send(200, "text/plain", "this works as well");
+  });
+
+  server.on("/trigger", HTTPMethod::HTTP_GET, []() {
+    String redirect = "/";
+    if (server.hasArg("BTN")) {
+      int btn = server.arg("BTN").toInt();
+      if (btn >= 1 && btn <= 6) {
+        int httpCode = PostToFPP(btn);
+        bool ok = (httpCode == HTTP_CODE_OK || httpCode == HTTP_CODE_CREATED);
+        redirect = "/?btn=" + String(btn) + "&result=" + (ok ? "ok" : "fail") + "&code=" + String(httpCode);
+      }
+    }
+    server.sendHeader("Location", redirect);
+    server.send(303);
+  });
+
+  #if defined(ARDUINO_RASPBERRY_PI_PICO_W) || defined(ARDUINO_RASPBERRY_PI_PICO_2W)
+    server.on("/wifi",HTTPMethod::HTTP_GET, []() {
+      bool changed = false;
+      if (server.hasArg("SERVER") ) {
+      FPP_server = server.arg("SERVER");
+      preferences.putString("fpp_server", FPP_server);
+      Serial.println(FPP_server);
+    }
+    if (server.hasArg("SSID") ) {
+      WifiSSID = server.arg("SSID");
+      preferences.putString("ssid", WifiSSID);
+      Serial.println(WifiSSID);
+      changed = true;
+    }
+    if (server.hasArg("PASSWORD") ) {
+      WifiPassword = server.arg("PASSWORD");
+      preferences.putString("password", WifiPassword);
+      Serial.println(WifiPassword);
+      changed = true;
+    }
+    server.sendHeader("Location","/");        // Add a header to respond with a new location for the browser to go to the home page again
+    server.send(303); 
+    if(changed){rp2040.reboot();}
+  });
+  #endif
+  server.on("/ip",HTTPMethod::HTTP_GET, []() {
+      bool changed = false;
+      if (server.hasArg("ADDRESS") ) {
+      StaticIP = server.arg("ADDRESS");
+      preferences.putString("static_ip", StaticIP);
+      Serial.println(StaticIP);
+    }
+    if (server.hasArg("MASK") ) {
+      StaticMask = server.arg("MASK");
+      preferences.putString("static_mask", StaticMask);
+      Serial.println(StaticMask);
+      changed = true;
+    }
+    if (server.hasArg("GATEWAY") ) {
+      StaticGateway = server.arg("GATEWAY");
+      preferences.putString("static_gateway", StaticGateway);
+      Serial.println(StaticGateway);
+      changed = true;
+    }
+    server.sendHeader("Location","/");        // Add a header to respond with a new location for the browser to go to the home page again
+    server.send(303); 
+    if(changed){rp2040.reboot();}
+  });
+  server.onNotFound(handleNotFound);
+  server.begin();
+  Serial.println("HTTP server started");
+
+  pinMode(PIN_LED_ON, OUTPUT);
+  digitalWrite(PIN_LED_ON, HIGH);
+}
+
+void loop() {
+  // put your main code here, to run repeatedly:
+  button1.tick();
+  button2.tick();
+  button3.tick();
+  button4.tick();
+  button5.tick();
+  button6.tick();
+  server.handleClient();
+  // You can implement other code in here or just wait a while
+  delay(10);
+}
+
+int PostToFPP(int port) {
+  String data = "{\"command\":\"Trigger Command Preset Slot\",\"args\":[\"" + String(port) + "\"]}";
+  String url = "http://" + FPP_server + "/api/command";
+  // Create HTTP POST request
+  HTTPClient client;
+  //client.begin(serverIP, port, endpoint);
+  client.begin(url);
+
+  // Set request headers
+  client.addHeader("Content-Type", "application/json");
+  display.fillRect(0, 45, 128, 16, BLACK);
+  // Send data
+  int httpCode = client.POST(data);
+
+  // Check response code
+  if (httpCode > 0) {
+    Serial.print("HTTP POST Status: ");
+    Serial.println(httpCode);
+    if (httpCode == HTTP_CODE_OK || httpCode == HTTP_CODE_CREATED) {
+      Serial.println("Data sent successfully!");
+      display.setCursor(0, 45);
+      display.print("Btn ");
+      display.print(port);
+      display.print(" sent success");
+    } else {
+      Serial.println("Error sending data");
+      display.setCursor(0, 45);
+      display.print("Btn ");
+      display.print(port);
+      display.print(" sent failed ");
+      display.print(httpCode);
+    }
+  } else {
+    Serial.print("Error during HTTP POST: ");
+    Serial.println(httpCode);
+    display.setCursor(0, 45);
+    display.print("Error HTTP ");
+    display.print(httpCode);
+  }
+  display.display();
+  client.end();
+  return httpCode;
+}
