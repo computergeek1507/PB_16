@@ -7,10 +7,22 @@
 #include <HTTPClient.h>
 
 #include <WebServer.h>
+#include <WiFiUdp.h>
 #include <StreamString.h>
+#include <LittleFS.h>
+#include <Updater.h>
+#include <PicoOTA.h>
 
 #include <Preferences.h>
 Preferences preferences;
+
+// Shown on the web page; bump this for each release so an update can be confirmed.
+#define FW_VERSION "1.1.0"
+
+// Login for the /update page. Change the password before deploying, or set it
+// to "" to allow updates without a login.
+#define OTA_USER     "admin"
+#define OTA_PASSWORD ""
 
 #define PIN_INPUT1 4
 #define PIN_INPUT2 6
@@ -94,6 +106,9 @@ Adafruit_SSD1306 display = Adafruit_SSD1306(SCREEN_WIDTH, SCREEN_HEIGHT, &WIRE_D
 
 WebServer server(80);
 
+bool   otaOk = false;
+String otaError;
+
 void handleRoot() {
   StreamString temp;
   temp.reserve(3200); // Preallocate a large chunk to avoid memory fragmentation
@@ -125,7 +140,7 @@ void handleRoot() {
       ".flash.fail{background:rgba(239,68,68,.15);border:1px solid #ef4444;color:#fca5a5}"
     "</style></head><body>"
     "<h1>FPP Buttons</h1>"
-    "<div class='sub'>" BOARD_NAME " &middot; Free heap: %d bytes</div>",
+    "<div class='sub'>" BOARD_NAME " &middot; Firmware " FW_VERSION " (" __DATE__ " " __TIME__ ") &middot; Free heap: %d bytes</div>",
     rp2040.getFreeHeap());
 
   if (server.hasArg("btn") && server.hasArg("result")) {
@@ -209,8 +224,35 @@ void handleRoot() {
     "</table>"
     "<p style='color:var(--muted);font-size:.75rem;margin-top:8px'>Param: FPP = preset slot number, "
     "SBPixel16 = input 1 or 2, SB Player = sequence filename (blank = stop).</p>"
-    "<input type='submit' value='Save'>"
-    "</form></div>");
+    "<input type='submit' value='Save'> "
+    "<button type='button' id='find'>Find SB devices</button>"
+    "</form><div id='found' style='font-size:.85rem;margin-top:10px'></div></div>"
+    "<script>"
+    "const T={sbpixel16:1,sbplayer:2},F=document.getElementById('find'),L=document.getElementById('found');"
+    "const N=n=>document.getElementsByName(n)[0];"
+    "F.onclick=async()=>{"
+      "F.disabled=true;L.textContent='Searching...';"
+      "try{"
+        "const res=await fetch('/discover');if(!res.ok)throw 0;"
+        "const txt=await res.text();L.textContent='';"
+        "for(const line of txt.split('\\n')){"
+          "const i=line.indexOf(' ');if(i<0)continue;"
+          "const ip=line.slice(0,i);let d;try{d=JSON.parse(line.slice(i+1))}catch(e){continue}"
+          "if(!Object.hasOwn(T,d.type))continue;"
+          "const row=document.createElement('div'),s=document.createElement('select');"
+          "s.add(new Option('Use for button...',''));"
+          "for(let b=1;b<=6;b++)s.add(new Option('Button '+b,b));"
+          "s.onchange=()=>{const b=s.value;if(!b)return;"
+            "const t=N('type'+b),q=N('param'+b);"
+            "if(t.value!=T[d.type]){t.value=T[d.type];q.value=T[d.type]==1?'1':''}"
+            "N('host'+b).value=ip;s.value='';q.focus()};"
+          "row.append(d.name+' ('+ip+') ',s);L.append(row)"
+        "}"
+        "L.append(L.childElementCount?'Pick a button, check Param, then Save.':'No SB devices found.')"
+      "}catch(e){L.textContent='Search failed.'}"
+      "F.disabled=false"
+    "};"
+    "</script>");
 
 #if defined(ARDUINO_RASPBERRY_PI_PICO_W) || defined(ARDUINO_RASPBERRY_PI_PICO_2W)
   temp.printf(
@@ -231,10 +273,252 @@ void handleRoot() {
     "<label>Gateway</label><input type='text' name='GATEWAY' value='%s'>"
     "<input type='submit' value='Save &amp; Reboot'>"
     "</form></div>"
+    "<div class='card'><h2>Firmware</h2>"
+    "<form action='/update'><button>Update Firmware</button></form></div>"
     "</body></html>",
     StaticIP.c_str(), StaticMask.c_str(), StaticGateway.c_str());
 
   server.send(200, "text/html", temp);
+}
+
+// Discovery protocol shared by SBPixel16 and SB Player (sb_discovery.h in their
+// firmware): broadcast SBDISCOVER, and each device replies with one JSON datagram.
+#define SB_DISCOVERY_PORT 48950
+#define SB_REPLY_PORT     48951
+#define SB_DISCOVERY_MS   1000
+#define SB_MAX_DEVICES    32
+
+IPAddress broadcastAddress() {
+#if ARDUINO_WIZNET_ANY_PICO
+  IPAddress ip = eth.localIP();
+  IPAddress mask = eth.subnetMask();
+#else
+  bool isAP = (WiFi.getMode() == WIFI_AP);
+  IPAddress ip = isAP ? WiFi.softAPIP() : WiFi.localIP();
+  IPAddress mask = isAP ? IPAddress(255, 255, 255, 0) : WiFi.subnetMask();
+#endif
+  IPAddress bcast;
+  for (int i = 0; i < 4; i++) bcast[i] = ip[i] | (uint8_t)~mask[i];
+  return bcast;
+}
+
+// Returns one "<ip> <json>" line per device that answered.
+void handleDiscover() {
+  WiFiUDP udp;
+  if (!udp.begin(SB_REPLY_PORT)) {
+    server.send(500, "text/plain", "UDP failed");
+    return;
+  }
+  IPAddress bcast = broadcastAddress();
+  IPAddress seen[SB_MAX_DEVICES];
+  int count = 0;
+  int sent = 0;
+  String out;
+  uint32_t start = millis();
+  while (millis() - start < SB_DISCOVERY_MS) {
+    // Ask twice in case a packet is lost.
+    if (sent == 0 || (sent == 1 && millis() - start > SB_DISCOVERY_MS / 3)) {
+      udp.beginPacket(bcast, SB_DISCOVERY_PORT);
+      udp.write((const uint8_t *)"SBDISCOVER", 10);
+      udp.endPacket();
+      sent++;
+    }
+    if (udp.parsePacket() <= 0) {
+      delay(5);
+      continue;
+    }
+    char buf[256];
+    int len = udp.read((uint8_t *)buf, sizeof(buf) - 1);
+    if (len <= 0) continue;
+    buf[len] = 0;
+    if (strncmp(buf, "{\"sb\":1,", 8) != 0 || strpbrk(buf, "\r\n")) continue;
+    IPAddress from = udp.remoteIP();
+    bool known = false;
+    for (int i = 0; i < count; i++) known |= (seen[i] == from);
+    if (known || count >= SB_MAX_DEVICES) continue;
+    seen[count++] = from;
+    out += from.toString() + " " + buf + "\n";
+  }
+  udp.stop();
+  server.send(200, "text/plain", out);
+}
+
+// Draws the main OLED screen, leaving the bottom status line alone.
+void drawMainScreen() {
+  display.fillRect(0, 0, 128, 45, BLACK);
+  display.setCursor(0, 0);
+  display.print("FPP Buttons v" FW_VERSION);
+  display.setCursor(0, 9);
+#if ARDUINO_WIZNET_ANY_PICO
+  display.print("Ethernet");
+  IPAddress ip = eth.localIP();
+#else
+  bool isAP = (WiFi.getMode() == WIFI_AP);
+  display.print(isAP ? "AP:" : "SSID:");
+  display.print(isAP ? String("FPP_Buttons") : WifiSSID.substring(0, 16));
+  IPAddress ip = isAP ? WiFi.softAPIP() : WiFi.localIP();
+#endif
+  display.setCursor(0, 18);
+  display.print("IP:");
+  display.print(ip);
+  // Button targets, three to a row
+  static const char* kShortNames[3] = { "FPP", "SB16", "PLAY" };
+  for (int i = 0; i < NUM_BUTTONS; i++) {
+    int t = (btnType[i] >= 0 && btnType[i] < 3) ? btnType[i] : TARGET_FPP;
+    display.setCursor((i % 3) * 42, 28 + (i / 3) * 8);
+    display.print(i + 1);
+    display.print(":");
+    display.print(kShortNames[t]);
+  }
+  display.display();
+}
+
+// Replaces the bottom status line of the OLED.
+void showStatus(const String &msg) {
+  display.fillRect(0, 45, 128, 16, BLACK);
+  display.setCursor(0, 45);
+  display.print(msg);
+  display.display();
+}
+
+bool otaAuthorized() {
+  return strlen(OTA_PASSWORD) == 0 || server.authenticate(OTA_USER, OTA_PASSWORD);
+}
+
+void handleUpdatePage() {
+  if (!otaAuthorized()) {
+    server.requestAuthentication();
+    return;
+  }
+  server.send(200, "text/html",
+    "<!DOCTYPE html><html><head><meta charset='utf-8'>"
+    "<meta name='viewport' content='width=device-width, initial-scale=1'>"
+    "<title>Firmware Update</title></head>"
+    "<body style='background:#0f172a;color:#e2e8f0;font-family:sans-serif;padding:16px'>"
+    "<h1>Firmware Update</h1>"
+    "<p>" BOARD_NAME ", running " FW_VERSION " (" __DATE__ " " __TIME__ ")</p>"
+    "<p>Choose the .bin file (not .uf2) built for this board.</p>"
+    "<form method='POST' action='/update' enctype='multipart/form-data'>"
+    "<input type='file' accept='.bin' name='firmware' required> "
+    "<input type='submit' value='Update'></form>"
+    "<p><a href='/' style='color:#38bdf8'>Back</a></p></body></html>");
+}
+
+String updaterError() {
+  StreamString msg;
+  Update.printError(msg);
+  msg.trim();
+  return msg;
+}
+
+// Removes any staged image, and the command telling the bootloader to install it.
+void clearStagedUpdate() {
+  LittleFS.remove(_OTA_COMMAND_FILE);
+  LittleFS.remove("firmware.bin");
+}
+
+// Update.end() does not report a failed final write, so check what was stored.
+bool stagedUpdateValid(size_t expectedSize) {
+  File f = LittleFS.open("firmware.bin", "r");
+  if (!f) return false;
+  size_t stored = f.size();
+  f.close();
+  return stored == expectedSize && LittleFS.exists(_OTA_COMMAND_FILE);
+}
+
+void otaFail(const String &reason) {
+  otaError = reason;
+  Serial.println("Update failed: " + reason);
+  showStatus("Update failed");
+}
+
+// Called repeatedly while the file arrives. The image is staged in LittleFS;
+// the bootloader installs it on the next reboot.
+void handleUpdateUpload() {
+  static size_t lastShown;
+  HTTPUpload &upload = server.upload();
+
+  if (upload.status == UPLOAD_FILE_START) {
+    otaOk = false;
+    otaError = "";
+    lastShown = 0;
+    if (!otaAuthorized()) {
+      otaError = "Not authorized";
+      return;
+    }
+    if (!upload.filename.endsWith(".bin")) {
+      otaFail("Not a .bin file");
+      return;
+    }
+    showStatus("Updating...");
+    // A previous update leaves its image behind; free that space first.
+    LittleFS.begin();
+    clearStagedUpdate();
+    FSInfo info;
+    LittleFS.info(info);
+    size_t freeSpace = info.totalBytes - info.usedBytes;
+    // Keep 16KB spare for filesystem overhead.
+    if ((size_t)server.clientContentLength() + 16384 > freeSpace) {
+      otaFail("Not enough filesystem space, build with Flash Size 1MB sketch / 1MB FS");
+      return;
+    }
+    if (!Update.begin(freeSpace, U_FLASH)) {
+      otaFail(updaterError());
+    }
+  } else if (upload.status == UPLOAD_FILE_WRITE && otaError.isEmpty()) {
+    // A renamed .uf2 would be installed as-is and leave the board unbootable.
+    if (upload.totalSize == 0 && upload.currentSize >= 4 && memcmp(upload.buf, "UF2\n", 4) == 0) {
+      Update.end();
+      otaFail("This is a .uf2 file, use the .bin");
+      return;
+    }
+    if (Update.write(upload.buf, upload.currentSize) != upload.currentSize) {
+      String reason = updaterError();
+      Update.end();
+      otaFail(reason);
+      return;
+    }
+    size_t received = upload.totalSize + upload.currentSize;
+    if (received - lastShown >= 65536) {
+      lastShown = received;
+      showStatus("Updating... " + String(received / 1024) + "KB");
+    }
+  } else if (upload.status == UPLOAD_FILE_END && otaError.isEmpty()) {
+    if (upload.totalSize == 0) {
+      Update.end();
+      otaFail("Empty file");
+    } else if (!Update.end(true)) {
+      otaFail(updaterError());
+    } else if (!stagedUpdateValid(upload.totalSize)) {
+      clearStagedUpdate();
+      otaFail("Image was not stored completely");
+    } else {
+      otaOk = true;
+    }
+  } else if (upload.status == UPLOAD_FILE_ABORTED && otaError.isEmpty()) {
+    Update.end();
+    otaFail("Upload aborted");
+  }
+}
+
+// Called once the whole request has been received.
+void handleUpdateDone() {
+  if (!otaAuthorized()) {
+    server.requestAuthentication();
+    return;
+  }
+  if (!otaOk) {
+    server.send(400, "text/plain", "Update failed: " + (otaError.isEmpty() ? String("no file received") : otaError));
+    return;
+  }
+  otaOk = false;
+  showStatus("Update OK, rebooting");
+  server.client().setNoDelay(true);
+  server.send(200, "text/html",
+    "<meta http-equiv='refresh' content='25;URL=/'>Update received. Installing and rebooting...");
+  delay(100);
+  server.client().stop();
+  rp2040.reboot();
 }
 
 void handleNotFound() {
@@ -288,7 +572,7 @@ void setup() {
   Serial.begin(115200);
   delay(5000);
   Serial.println();
-  Serial.println("Starting Up");
+  Serial.println("Starting Up, firmware " FW_VERSION);
 
   Wire.begin();
   WIRE_DEVICE.setSDA(I2C_SDA_PIN);
@@ -374,10 +658,6 @@ void setup() {
   Serial.println("Ethernet connected");
   Serial.println("IP address: ");
   Serial.println(eth.localIP());
-  display.clearDisplay();
-  display.setCursor(0,0);
-  display.print("IP:");
-  display.print(eth.localIP());
 #endif
 #if defined(ARDUINO_RASPBERRY_PI_PICO_W) || defined(ARDUINO_RASPBERRY_PI_PICO_2W)
  if(!StaticIP.isEmpty())
@@ -409,15 +689,9 @@ void setup() {
   Serial.println("Wifi connected");
   Serial.println("IP address: ");
   Serial.println(WiFi.localIP());
-    display.clearDisplay();
-  display.setCursor(0,0);
-  display.print("SSID:");
-  display.print(WifiSSID);
-  display.setCursor(0,16);
-  display.print("IP:");
-  display.print(WiFi.localIP());
 #endif
-  display.display();
+  display.clearDisplay();
+  drawMainScreen();
 
   server.on("/", handleRoot);
   server.on("/inline", []() {
@@ -440,6 +714,7 @@ void setup() {
         preferences.putString(("btn" + n + "param").c_str(), btnParam[i]);
       }
     }
+    drawMainScreen();
     server.sendHeader("Location", "/");
     server.send(303);
   });
@@ -506,6 +781,9 @@ void setup() {
     server.send(303); 
     if(changed){rp2040.reboot();}
   });
+  server.on("/discover", HTTPMethod::HTTP_GET, handleDiscover);
+  server.on("/update", HTTPMethod::HTTP_GET, handleUpdatePage);
+  server.on("/update", HTTPMethod::HTTP_POST, handleUpdateDone, handleUpdateUpload);
   server.onNotFound(handleNotFound);
   server.begin();
   Serial.println("HTTP server started");
