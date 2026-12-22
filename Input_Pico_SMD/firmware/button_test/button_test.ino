@@ -22,9 +22,6 @@ Preferences preferences;
 #define PIN_LED_ON 2
 
 //const char* serverIP = "192.168.1.217";
-const int port = 80;
-const char* endpoint = "/api/command";
-
 //const int port = 8266;
 //IPAddress broadcast = IPAddress(224, 0, 1, 3);
 
@@ -79,6 +76,19 @@ String FPP_server;
 String StaticIP;
 String StaticMask;
 String StaticGateway;
+
+// Each button can target a different kind of controller, at its own host.
+// TARGET_FPP:      POST /api/command { "command":"Trigger Command Preset Slot", "args":[slot] } (param = slot number)
+// TARGET_SBPIXEL:  POST /api/trigger?input=N on an SBPixel16 board (param = 1 or 2)
+// TARGET_SBPLAYER: POST /api/play { "file": name } on an SB Player board; blank param instead POSTs /api/stop
+#define TARGET_FPP      0
+#define TARGET_SBPIXEL  1
+#define TARGET_SBPLAYER 2
+#define NUM_BUTTONS 6
+
+int    btnType[NUM_BUTTONS];
+String btnHost[NUM_BUTTONS];
+String btnParam[NUM_BUTTONS];
 
 Adafruit_SSD1306 display = Adafruit_SSD1306(SCREEN_WIDTH, SCREEN_HEIGHT, &WIRE_DEVICE, OLED_RESET);
 
@@ -164,14 +174,43 @@ void handleRoot() {
     "<form action='/trigger'><input type='hidden' name='BTN' value='6'><button>6</button></form>"
     "</div></div>");
 
-  temp.printf(
-    "<div class='card'><h2>FPP Server</h2>"
-    "<form action='/get'>"
-    "<label>Server Address</label>"
-    "<input type='text' name='SERVER' value='%s'>"
+  temp.print(
+    "<div class='card'><h2>Button Targets</h2>"
+    "<form action='/buttons'>"
+    "<table style='width:100%;border-collapse:collapse;font-size:.85rem'>"
+    "<tr style='color:var(--muted);text-align:left'><th>Btn</th><th>Target</th><th>Host</th><th>Param</th></tr>");
+  static const char* kTargetNames[3] = { "FPP", "SBPixel16", "SB Player" };
+  for (int i = 0; i < NUM_BUTTONS; i++) {
+    temp.print("<tr><td>");
+    temp.print(i + 1);
+    temp.print("</td><td><select name='type");
+    temp.print(i + 1);
+    temp.print("'>");
+    for (int t = 0; t < 3; t++) {
+      temp.print("<option value='");
+      temp.print(t);
+      temp.print("'");
+      if (btnType[i] == t) temp.print(" selected");
+      temp.print(">");
+      temp.print(kTargetNames[t]);
+      temp.print("</option>");
+    }
+    temp.print("</select></td><td><input type='text' name='host");
+    temp.print(i + 1);
+    temp.print("' value='");
+    temp.print(btnHost[i]);
+    temp.print("' style='width:100%'></td><td><input type='text' name='param");
+    temp.print(i + 1);
+    temp.print("' value='");
+    temp.print(btnParam[i]);
+    temp.print("' style='width:70px'></td></tr>");
+  }
+  temp.print(
+    "</table>"
+    "<p style='color:var(--muted);font-size:.75rem;margin-top:8px'>Param: FPP = preset slot number, "
+    "SBPixel16 = input 1 or 2, SB Player = sequence filename (blank = stop).</p>"
     "<input type='submit' value='Save'>"
-    "</form></div>",
-    FPP_server.c_str());
+    "</form></div>");
 
 #if defined(ARDUINO_RASPBERRY_PI_PICO_W) || defined(ARDUINO_RASPBERRY_PI_PICO_2W)
   temp.printf(
@@ -215,27 +254,27 @@ void handleNotFound() {
 }
 
 static void handleClick1() {
-  PostToFPP(1);
+  FireButton(0);
 }
 
 static void handleClick2() {
-  PostToFPP(2);
+  FireButton(1);
 }
 
 static void handleClick3() {
-  PostToFPP(3);
+  FireButton(2);
 }
 
 static void handleClick4() {
-  PostToFPP(4);
+  FireButton(3);
 }
 
 static void handleClick5() {
-  PostToFPP(5);
+  FireButton(4);
 }
 
 static void handleClick6() {
-  PostToFPP(6);
+  FireButton(5);
 }
 
 void setup() {
@@ -261,6 +300,16 @@ void setup() {
   StaticIP = preferences.getString("static_ip", "");
   StaticMask = preferences.getString("static_mask", "");
   StaticGateway = preferences.getString("static_gateway", "");
+
+  // Per-button target config; a never-configured button defaults to the
+  // legacy single FPP server (migration from before per-button targets
+  // existed) with its own button number as the FPP preset slot.
+  for (int i = 0; i < NUM_BUTTONS; i++) {
+    String n = String(i + 1);
+    btnType[i]  = preferences.getInt(("btn" + n + "type").c_str(), TARGET_FPP);
+    btnHost[i]  = preferences.getString(("btn" + n + "host").c_str(), FPP_server);
+    btnParam[i] = preferences.getString(("btn" + n + "param").c_str(), n);
+  }
 
 #if defined(ARDUINO_RASPBERRY_PI_PICO_W) || defined(ARDUINO_RASPBERRY_PI_PICO_2W)
   WifiSSID = preferences.getString("ssid", "");
@@ -368,38 +417,39 @@ void setup() {
   display.print("IP:");
   display.print(WiFi.localIP());
 #endif
-  display.setCursor(0,32);
-  display.print("FPP:");
-  display.print(FPP_server);
   display.display();
 
   server.on("/", handleRoot);
   server.on("/inline", []() {
     server.send(200, "text/plain", "this works as well");
   });
-  server.on("/get",HTTPMethod::HTTP_GET, []() {
-    if (server.hasArg("SERVER") ) {
-      FPP_server = server.arg("SERVER");
-      preferences.putString("fpp_server", FPP_server);
-      Serial.println(FPP_server);
-      //server.send(200, "text/plain", "this works as well" + FPP_server);
-      server.sendHeader("Location","/");        // Add a header to respond with a new location for the browser to go to the home page again
-      server.send(303);
-      display.fillRect(0, 32, 128, 32, BLACK);
-      display.setCursor(0,32);
-      display.print("FPP:");
-      display.print(FPP_server);
-      display.display();
+
+  server.on("/buttons", HTTPMethod::HTTP_GET, []() {
+    for (int i = 0; i < NUM_BUTTONS; i++) {
+      String n = String(i + 1);
+      if (server.hasArg("type" + n)) {
+        btnType[i] = server.arg("type" + n).toInt();
+        preferences.putInt(("btn" + n + "type").c_str(), btnType[i]);
+      }
+      if (server.hasArg("host" + n)) {
+        btnHost[i] = server.arg("host" + n);
+        preferences.putString(("btn" + n + "host").c_str(), btnHost[i]);
+      }
+      if (server.hasArg("param" + n)) {
+        btnParam[i] = server.arg("param" + n);
+        preferences.putString(("btn" + n + "param").c_str(), btnParam[i]);
+      }
     }
-    server.send(200, "text/plain", "this works as well");
+    server.sendHeader("Location", "/");
+    server.send(303);
   });
 
   server.on("/trigger", HTTPMethod::HTTP_GET, []() {
     String redirect = "/";
     if (server.hasArg("BTN")) {
       int btn = server.arg("BTN").toInt();
-      if (btn >= 1 && btn <= 6) {
-        int httpCode = PostToFPP(btn);
+      if (btn >= 1 && btn <= NUM_BUTTONS) {
+        int httpCode = FireButton(btn - 1);
         bool ok = (httpCode == HTTP_CODE_OK || httpCode == HTTP_CODE_CREATED);
         redirect = "/?btn=" + String(btn) + "&result=" + (ok ? "ok" : "fail") + "&code=" + String(httpCode);
       }
@@ -477,46 +527,79 @@ void loop() {
   delay(10);
 }
 
-int PostToFPP(int port) {
-  String data = "{\"command\":\"Trigger Command Preset Slot\",\"args\":[\"" + String(port) + "\"]}";
-  String url = "http://" + FPP_server + "/api/command";
-  // Create HTTP POST request
+// FPP: POST /api/command { "command":"Trigger Command Preset Slot", "args":[slot] }
+int sendFPP(const String &host, const String &slot) {
+  String data = "{\"command\":\"Trigger Command Preset Slot\",\"args\":[\"" + slot + "\"]}";
   HTTPClient client;
-  //client.begin(serverIP, port, endpoint);
-  client.begin(url);
-
-  // Set request headers
+  client.begin("http://" + host + "/api/command");
   client.addHeader("Content-Type", "application/json");
-  display.fillRect(0, 45, 128, 16, BLACK);
-  // Send data
   int httpCode = client.POST(data);
+  client.end();
+  return httpCode;
+}
 
-  // Check response code
+// SBPixel16: POST /api/trigger?input=1|2 (no body)
+int sendSBPixel(const String &host, const String &input) {
+  HTTPClient client;
+  client.begin("http://" + host + "/api/trigger?input=" + input);
+  int httpCode = client.POST("");
+  client.end();
+  return httpCode;
+}
+
+// SB Player: POST /api/play { "file": name }, or /api/stop when name is blank
+int sendSBPlayer(const String &host, const String &file) {
+  HTTPClient client;
+  int httpCode;
+  if (file.length() == 0) {
+    client.begin("http://" + host + "/api/stop");
+    httpCode = client.POST("");
+  } else {
+    client.begin("http://" + host + "/api/play");
+    client.addHeader("Content-Type", "application/json");
+    httpCode = client.POST("{\"file\":\"" + file + "\"}");
+  }
+  client.end();
+  return httpCode;
+}
+
+// Sends button idx (0-based) to whatever it's configured to target, and
+// updates the OLED with the result. Returns the HTTP status code (or a
+// negative esptool-style error from HTTPClient on a connection failure).
+int FireButton(int idx) {
+  const String &host = btnHost[idx];
+  const String &param = btnParam[idx];
+  int httpCode;
+  switch (btnType[idx]) {
+    case TARGET_SBPIXEL:  httpCode = sendSBPixel(host, param); break;
+    case TARGET_SBPLAYER: httpCode = sendSBPlayer(host, param); break;
+    default:               httpCode = sendFPP(host, param); break;
+  }
+
+  int btn = idx + 1;
+  display.fillRect(0, 45, 128, 16, BLACK);
+  display.setCursor(0, 45);
   if (httpCode > 0) {
     Serial.print("HTTP POST Status: ");
     Serial.println(httpCode);
     if (httpCode == HTTP_CODE_OK || httpCode == HTTP_CODE_CREATED) {
       Serial.println("Data sent successfully!");
-      display.setCursor(0, 45);
       display.print("Btn ");
-      display.print(port);
+      display.print(btn);
       display.print(" sent success");
     } else {
       Serial.println("Error sending data");
-      display.setCursor(0, 45);
       display.print("Btn ");
-      display.print(port);
+      display.print(btn);
       display.print(" sent failed ");
       display.print(httpCode);
     }
   } else {
     Serial.print("Error during HTTP POST: ");
     Serial.println(httpCode);
-    display.setCursor(0, 45);
     display.print("Error HTTP ");
     display.print(httpCode);
   }
   display.display();
-  client.end();
   return httpCode;
 }
