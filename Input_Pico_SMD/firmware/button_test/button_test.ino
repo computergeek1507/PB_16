@@ -90,15 +90,25 @@ String StaticMask;
 String StaticGateway;
 
 // Each button can target a different kind of controller, at its own host.
-// TARGET_FPP:      POST /api/command { "command":"Trigger Command Preset Slot", "args":[slot] } (param = slot number)
-// TARGET_SBPIXEL:  POST /api/trigger?input=N on an SBPixel16 board (param = 1 or 2)
-// TARGET_SBPLAYER: POST /api/play { "file": name } on an SB Player board; blank param instead POSTs /api/stop
-#define TARGET_FPP      0
-#define TARGET_SBPIXEL  1
-#define TARGET_SBPLAYER 2
+// TARGET_FPP: POST /api/command { "command":"Trigger Command Preset Slot", "args":[slot] } (param = slot number)
+// TARGET_SB:  an SBPixel16 or SB Player board - both speak the same API, so one
+//             target covers either; Action picks which request Param feeds:
+#define TARGET_FPP 0
+#define TARGET_SB  1
+#define NUM_TARGETS 2
+
+// SB_TRIGGER: POST /api/trigger?input=<param>   (param = 1 or 2)
+// SB_PLAY:    POST /api/play {"file":<param>}    (param = sequence filename)
+// SB_STOP:    POST /api/stop                     (param unused)
+#define SB_TRIGGER 0
+#define SB_PLAY    1
+#define SB_STOP    2
+#define NUM_SB_ACTIONS 3
+
 #define NUM_BUTTONS 6
 
 int    btnType[NUM_BUTTONS];
+int    btnAction[NUM_BUTTONS];
 String btnHost[NUM_BUTTONS];
 String btnParam[NUM_BUTTONS];
 
@@ -193,21 +203,34 @@ void handleRoot() {
     "<div class='card'><h2>Button Targets</h2>"
     "<form action='/buttons'>"
     "<table style='width:100%;border-collapse:collapse;font-size:.85rem'>"
-    "<tr style='color:var(--muted);text-align:left'><th>Btn</th><th>Target</th><th>Host</th><th>Param</th></tr>");
-  static const char* kTargetNames[3] = { "FPP", "SBPixel16", "SB Player" };
+    "<tr style='color:var(--muted);text-align:left'><th>Btn</th><th>Target</th><th>Action</th><th>Host</th><th>Param</th></tr>");
+  static const char* kTargetNames[NUM_TARGETS]   = { "FPP", "SB Controller" };
+  static const char* kActionNames[NUM_SB_ACTIONS] = { "Trigger input", "Play file", "Stop" };
   for (int i = 0; i < NUM_BUTTONS; i++) {
     temp.print("<tr><td>");
     temp.print(i + 1);
     temp.print("</td><td><select name='type");
     temp.print(i + 1);
     temp.print("'>");
-    for (int t = 0; t < 3; t++) {
+    for (int t = 0; t < NUM_TARGETS; t++) {
       temp.print("<option value='");
       temp.print(t);
       temp.print("'");
       if (btnType[i] == t) temp.print(" selected");
       temp.print(">");
       temp.print(kTargetNames[t]);
+      temp.print("</option>");
+    }
+    temp.print("</select></td><td><select name='action");
+    temp.print(i + 1);
+    temp.print("'>");
+    for (int a = 0; a < NUM_SB_ACTIONS; a++) {
+      temp.print("<option value='");
+      temp.print(a);
+      temp.print("'");
+      if (btnAction[i] == a) temp.print(" selected");
+      temp.print(">");
+      temp.print(kActionNames[a]);
       temp.print("</option>");
     }
     temp.print("</select></td><td><input type='text' name='host");
@@ -222,13 +245,13 @@ void handleRoot() {
   }
   temp.print(
     "</table>"
-    "<p style='color:var(--muted);font-size:.75rem;margin-top:8px'>Param: FPP = preset slot number, "
-    "SBPixel16 = input 1 or 2, SB Player = sequence filename (blank = stop).</p>"
+    "<p style='color:var(--muted);font-size:.75rem;margin-top:8px'>Action only applies to SB Controller. "
+    "Param: FPP = preset slot number, Trigger input = 1 or 2, Play file = sequence filename, Stop = unused.</p>"
     "<input type='submit' value='Save'> "
     "<button type='button' id='find'>Find SB devices</button>"
     "</form><div id='found' style='font-size:.85rem;margin-top:10px'></div></div>"
     "<script>"
-    "const T={sbpixel16:1,sbplayer:2},F=document.getElementById('find'),L=document.getElementById('found');"
+    "const F=document.getElementById('find'),L=document.getElementById('found');"
     "const N=n=>document.getElementsByName(n)[0];"
     "F.onclick=async()=>{"
       "F.disabled=true;L.textContent='Searching...';"
@@ -238,17 +261,16 @@ void handleRoot() {
         "for(const line of txt.split('\\n')){"
           "const i=line.indexOf(' ');if(i<0)continue;"
           "const ip=line.slice(0,i);let d;try{d=JSON.parse(line.slice(i+1))}catch(e){continue}"
-          "if(!Object.hasOwn(T,d.type))continue;"
+          "if(d.type!=='sbpixel16'&&d.type!=='sbplayer')continue;"
           "const row=document.createElement('div'),s=document.createElement('select');"
           "s.add(new Option('Use for button...',''));"
           "for(let b=1;b<=6;b++)s.add(new Option('Button '+b,b));"
           "s.onchange=()=>{const b=s.value;if(!b)return;"
-            "const t=N('type'+b),q=N('param'+b);"
-            "if(t.value!=T[d.type]){t.value=T[d.type];q.value=T[d.type]==1?'1':''}"
-            "N('host'+b).value=ip;s.value='';q.focus()};"
+            "N('type'+b).value=1;N('action'+b).value=0;N('param'+b).value='1';"
+            "N('host'+b).value=ip;s.value='';N('param'+b).focus()};"
           "row.append(d.name+' ('+ip+') ',s);L.append(row)"
         "}"
-        "L.append(L.childElementCount?'Pick a button, check Param, then Save.':'No SB devices found.')"
+        "L.append(L.childElementCount?'Pick a button, check Action/Param, then Save.':'No SB devices found.')"
       "}catch(e){L.textContent='Search failed.'}"
       "F.disabled=false"
     "};"
@@ -362,9 +384,9 @@ void drawMainScreen() {
   display.print("IP:");
   display.print(ip);
   // Button targets, three to a row
-  static const char* kShortNames[3] = { "FPP", "SB16", "PLAY" };
+  static const char* kShortNames[NUM_TARGETS] = { "FPP", "SB" };
   for (int i = 0; i < NUM_BUTTONS; i++) {
-    int t = (btnType[i] >= 0 && btnType[i] < 3) ? btnType[i] : TARGET_FPP;
+    int t = (btnType[i] >= 0 && btnType[i] < NUM_TARGETS) ? btnType[i] : TARGET_FPP;
     display.setCursor((i % 3) * 42, 28 + (i / 3) * 8);
     display.print(i + 1);
     display.print(":");
@@ -590,9 +612,10 @@ void setup() {
   // existed) with its own button number as the FPP preset slot.
   for (int i = 0; i < NUM_BUTTONS; i++) {
     String n = String(i + 1);
-    btnType[i]  = preferences.getInt(("btn" + n + "type").c_str(), TARGET_FPP);
-    btnHost[i]  = preferences.getString(("btn" + n + "host").c_str(), FPP_server);
-    btnParam[i] = preferences.getString(("btn" + n + "param").c_str(), n);
+    btnType[i]   = preferences.getInt(("btn" + n + "type").c_str(), TARGET_FPP);
+    btnAction[i] = preferences.getInt(("btn" + n + "action").c_str(), SB_TRIGGER);
+    btnHost[i]   = preferences.getString(("btn" + n + "host").c_str(), FPP_server);
+    btnParam[i]  = preferences.getString(("btn" + n + "param").c_str(), n);
   }
 
 #if defined(ARDUINO_RASPBERRY_PI_PICO_W) || defined(ARDUINO_RASPBERRY_PI_PICO_2W)
@@ -705,6 +728,10 @@ void setup() {
         btnType[i] = server.arg("type" + n).toInt();
         preferences.putInt(("btn" + n + "type").c_str(), btnType[i]);
       }
+      if (server.hasArg("action" + n)) {
+        btnAction[i] = server.arg("action" + n).toInt();
+        preferences.putInt(("btn" + n + "action").c_str(), btnAction[i]);
+      }
       if (server.hasArg("host" + n)) {
         btnHost[i] = server.arg("host" + n);
         preferences.putString(("btn" + n + "host").c_str(), btnHost[i]);
@@ -816,8 +843,9 @@ int sendFPP(const String &host, const String &slot) {
   return httpCode;
 }
 
-// SBPixel16: POST /api/trigger?input=1|2 (no body)
-int sendSBPixel(const String &host, const String &input) {
+// SBPixel16 and SB Player both speak this API:
+// POST /api/trigger?input=1|2 (no body)
+int sendSBTrigger(const String &host, const String &input) {
   HTTPClient client;
   client.begin("http://" + host + "/api/trigger?input=" + input);
   int httpCode = client.POST("");
@@ -825,18 +853,21 @@ int sendSBPixel(const String &host, const String &input) {
   return httpCode;
 }
 
-// SB Player: POST /api/play { "file": name }, or /api/stop when name is blank
-int sendSBPlayer(const String &host, const String &file) {
+// POST /api/play { "file": name }
+int sendSBPlay(const String &host, const String &file) {
   HTTPClient client;
-  int httpCode;
-  if (file.length() == 0) {
-    client.begin("http://" + host + "/api/stop");
-    httpCode = client.POST("");
-  } else {
-    client.begin("http://" + host + "/api/play");
-    client.addHeader("Content-Type", "application/json");
-    httpCode = client.POST("{\"file\":\"" + file + "\"}");
-  }
+  client.begin("http://" + host + "/api/play");
+  client.addHeader("Content-Type", "application/json");
+  int httpCode = client.POST("{\"file\":\"" + file + "\"}");
+  client.end();
+  return httpCode;
+}
+
+// POST /api/stop (no body)
+int sendSBStop(const String &host) {
+  HTTPClient client;
+  client.begin("http://" + host + "/api/stop");
+  int httpCode = client.POST("");
   client.end();
   return httpCode;
 }
@@ -849,9 +880,14 @@ int FireButton(int idx) {
   const String &param = btnParam[idx];
   int httpCode;
   switch (btnType[idx]) {
-    case TARGET_SBPIXEL:  httpCode = sendSBPixel(host, param); break;
-    case TARGET_SBPLAYER: httpCode = sendSBPlayer(host, param); break;
-    default:               httpCode = sendFPP(host, param); break;
+    case TARGET_SB:
+      switch (btnAction[idx]) {
+        case SB_PLAY: httpCode = sendSBPlay(host, param); break;
+        case SB_STOP: httpCode = sendSBStop(host); break;
+        default:      httpCode = sendSBTrigger(host, param); break;
+      }
+      break;
+    default: httpCode = sendFPP(host, param); break;
   }
 
   int btn = idx + 1;
