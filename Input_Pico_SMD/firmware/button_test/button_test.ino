@@ -90,12 +90,17 @@ String StaticMask;
 String StaticGateway;
 
 // Each button can target a different kind of controller, at its own host.
-// TARGET_FPP: POST /api/command { "command":"Trigger Command Preset Slot", "args":[slot] } (param = slot number)
-// TARGET_SB:  an SBPixel16 or SB Player board - both speak the same API, so one
-//             target covers either; Action picks which request Param feeds:
+// Action picks which request Param feeds; its choices (and meaning) depend
+// on Target, same as for TARGET_SB below.
 #define TARGET_FPP 0
 #define TARGET_SB  1
 #define NUM_TARGETS 2
+
+// FPP_SLOT:     POST /api/command {"command":"Trigger Command Preset Slot","args":[param]}
+// FPP_PLAYLIST: POST /api/command {"command":"Start Playlist","args":[param]} (param = playlist name)
+#define FPP_SLOT     0
+#define FPP_PLAYLIST 1
+#define NUM_FPP_ACTIONS 2
 
 // SB_TRIGGER: POST /api/trigger?input=<param>   (param = 1 or 2)
 // SB_PLAY:    POST /api/play {"file":<param>}    (param = sequence filename)
@@ -204,9 +209,13 @@ void handleRoot() {
     "<form action='/buttons'>"
     "<table style='width:100%;border-collapse:collapse;font-size:.85rem'>"
     "<tr style='color:var(--muted);text-align:left'><th>Btn</th><th>Target</th><th>Action</th><th>Host</th><th>Param</th></tr>");
-  static const char* kTargetNames[NUM_TARGETS]   = { "FPP", "SB Controller" };
-  static const char* kActionNames[NUM_SB_ACTIONS] = { "Trigger input", "Play file", "Stop" };
+  static const char* kTargetNames[NUM_TARGETS]       = { "FPP", "SB Controller" };
+  static const char* kFppActionNames[NUM_FPP_ACTIONS] = { "Trigger slot", "Start playlist" };
+  static const char* kSbActionNames[NUM_SB_ACTIONS]   = { "Trigger input", "Play file", "Stop" };
   for (int i = 0; i < NUM_BUTTONS; i++) {
+    bool isSB = (btnType[i] == TARGET_SB);
+    const char* const *actionNames = isSB ? kSbActionNames : kFppActionNames;
+    int numActions = isSB ? NUM_SB_ACTIONS : NUM_FPP_ACTIONS;
     temp.print("<tr><td>");
     temp.print(i + 1);
     temp.print("</td><td><select name='type");
@@ -224,13 +233,13 @@ void handleRoot() {
     temp.print("</select></td><td><select name='action");
     temp.print(i + 1);
     temp.print("'>");
-    for (int a = 0; a < NUM_SB_ACTIONS; a++) {
+    for (int a = 0; a < numActions; a++) {
       temp.print("<option value='");
       temp.print(a);
       temp.print("'");
       if (btnAction[i] == a) temp.print(" selected");
       temp.print(">");
-      temp.print(kActionNames[a]);
+      temp.print(actionNames[a]);
       temp.print("</option>");
     }
     temp.print("</select></td><td><input type='text' name='host");
@@ -245,8 +254,8 @@ void handleRoot() {
   }
   temp.print(
     "</table>"
-    "<p style='color:var(--muted);font-size:.75rem;margin-top:8px'>Action only applies to SB Controller. "
-    "Param: FPP = preset slot number, Trigger input = 1 or 2, Play file = sequence filename, Stop = unused.</p>"
+    "<p style='color:var(--muted);font-size:.75rem;margin-top:8px'>Param: Trigger slot/input = slot or input "
+    "number, Start playlist/Play file = name, Stop = unused.</p>"
     "<input type='submit' value='Save'> "
     "<button type='button' id='find'>Find SB devices</button>"
     "</form><div id='found' style='font-size:.85rem;margin-top:10px'></div></div>"
@@ -833,8 +842,19 @@ void loop() {
 }
 
 // FPP: POST /api/command { "command":"Trigger Command Preset Slot", "args":[slot] }
-int sendFPP(const String &host, const String &slot) {
+int sendFPPSlot(const String &host, const String &slot) {
   String data = "{\"command\":\"Trigger Command Preset Slot\",\"args\":[\"" + slot + "\"]}";
+  HTTPClient client;
+  client.begin("http://" + host + "/api/command");
+  client.addHeader("Content-Type", "application/json");
+  int httpCode = client.POST(data);
+  client.end();
+  return httpCode;
+}
+
+// FPP: POST /api/command { "command":"Start Playlist", "args":[name] }
+int sendFPPPlaylist(const String &host, const String &name) {
+  String data = "{\"command\":\"Start Playlist\",\"args\":[\"" + name + "\"]}";
   HTTPClient client;
   client.begin("http://" + host + "/api/command");
   client.addHeader("Content-Type", "application/json");
@@ -887,7 +907,12 @@ int FireButton(int idx) {
         default:      httpCode = sendSBTrigger(host, param); break;
       }
       break;
-    default: httpCode = sendFPP(host, param); break;
+    default:
+      switch (btnAction[idx]) {
+        case FPP_PLAYLIST: httpCode = sendFPPPlaylist(host, param); break;
+        default:            httpCode = sendFPPSlot(host, param); break;
+      }
+      break;
   }
 
   int btn = idx + 1;
