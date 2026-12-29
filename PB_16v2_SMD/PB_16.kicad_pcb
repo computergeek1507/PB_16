@@ -17255,7 +17255,7 @@
 				)
 			)
 		)
-		(property "Digi-Key_PN" "296-15849-1-ND"
+		(property "Digi-Key_PN" "MC74HCT541ADTR2GOSTR-ND"
 			(at 0 0 270)
 			(unlocked yes)
 			(layer "F.Fab")
@@ -17268,7 +17268,7 @@
 				)
 			)
 		)
-		(property "MPN" "SN74HCT245NSR"
+		(property "MPN" "SN74HCT541PWR"
 			(at 0 0 270)
 			(unlocked yes)
 			(layer "F.Fab")
@@ -17281,7 +17281,7 @@
 				)
 			)
 		)
-		(property "LCSC" "C133641"
+		(property "LCSC" "C436096"
 			(at 0 0 270)
 			(unlocked yes)
 			(layer "F.Fab")
@@ -30538,7 +30538,7 @@
 				)
 			)
 		)
-		(property "Digi-Key_PN" "296-15849-1-ND"
+		(property "Digi-Key_PN" "MC74HCT541ADTR2GOSTR-ND"
 			(at 0 0 270)
 			(unlocked yes)
 			(layer "F.Fab")
@@ -30551,7 +30551,7 @@
 				)
 			)
 		)
-		(property "MPN" "SN74HCT245NSR"
+		(property "MPN" "SN74HCT541PWR"
 			(at 0 0 270)
 			(unlocked yes)
 			(layer "F.Fab")
@@ -30564,7 +30564,7 @@
 				)
 			)
 		)
-		(property "LCSC" "C133641"
+		(property "LCSC" "C436096"
 			(at 0 0 270)
 			(unlocked yes)
 			(layer "F.Fab")

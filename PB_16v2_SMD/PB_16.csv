@@ -55,7 +55,7 @@ SW4,1,DMX_LOR_Select,,,,Scotts:SW_CK_JS202011CQN_DPDT_Straight,~,,C189615,K3-223
 U1,1,OKI-78SR-5,,,,Scotts:Universal_5V_Horizontal,http://www.fairchildsemi.com/ds/LM/LM7805.pdf,811-2196-5-ND,,OKI-78SR-5/1.5-W36-C,
 U2,1,24LC256,,,,Package_SO:SOIC-8_3.9x4.9mm_P1.27mm,http://ww1.microchip.com/downloads/en/devicedoc/21203m.pdf,24LC256T-I/SNCT-ND,C6482,24LC256T-I/SN,
 U3,1,POCKETBEAGLE-SC-569,,,,POCKETBEAGLE:BEAGLE_POCKETBEAGLE-SC-569,,POCKETBEAGLE-SC-569-ND,,POCKETBEAGLE-SC-569,
-"U4,U5",2,74HCT541,,,,Package_SO:TSSOP-20_4.4x6.5mm_P0.65mm,http://www.ti.com/lit/gpn/sn74HCT541,MC74HCT541ADTR2GOSTR-ND,C133641,SN74HCT541PWR,
+"U4,U5",2,74HCT541,,,,Package_SO:TSSOP-20_4.4x6.5mm_P0.65mm,http://www.ti.com/lit/gpn/sn74HCT541,MC74HCT541ADTR2GOSTR-ND,C436096,SN74HCT541PWR,
 U6,1,UA9638CDR,,,,Package_SO:SOIC-8_3.9x4.9mm_P1.27mm,http://www.ti.com/lit/ds/symlink/ua9638.pdf,296-15058-1-ND,C435812,UA9638CDR,
 U7,1,AM26C31,,,,Package_SO:SOIC-16_3.9x9.9mm_P1.27mm,http://www.ti.com.cn/cn/lit/ds/symlink/am26c31.pdf,296-24344-1-ND,C157476,AM26C31IDR,
 U8,1,TPS2051BDBVR,,,,digikey-footprints:SOT-753,http://www.ti.com/general/docs/suppproductinfo.tsp?distId=10&gotoUrl=http%3A%2F%2Fwww.ti.com%2Flit%2Fgpn%2Ftps2051b,296-21265-1-ND,C24593,TPS2051BDBVR,Texas Instruments
