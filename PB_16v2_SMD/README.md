@@ -30,6 +30,25 @@ The PB 16v2 is a surface mount(SMD) version of the original PB16. The updated PB
 ### Purchase
 I (Scott) have a limited quantity of fully assembled PCB's available for purchase. PM me if interested.
 
+### Ordering v2.3
+
+Use these three files together for assembly review.
+
+* [Gerbers and drills](jlcpcb/production_files/GERBER-PB_16.zip)
+* [Assembly BOM](jlcpcb/production_files/BOM-PB_16.csv)
+* [Placement file (CPL)](jlcpcb/production_files/CPL-PB_16.csv)
+
+Both lists cover 105 references. Skip the older `jlcpcb/assembly` pair, which still includes SW3 and the 245. The [parts workbook](PB_16_BOM.ods) includes manual purchases. The [schematic export](PB_16.csv) includes excluded items.
+
+**Hold the order at J24.** The board has two rows of 12. [C9138](https://www.lcsc.com/product-detail/C9138.html) and S9175-ND (SBH11-PBPC-D20-ST-BK) both specify two rows of 20. Confirm a 2×12 header, key orientation and mating cable before ordering. Matching designators will miss this.
+
+* Check U4 and U5 for [C436096](https://www.lcsc.com/product-detail/C436096.html), SN74HCT541PWR in TSSOP-20. Reject C133641 (245). The Digi-Key entry is a separate onsemi part.
+* For manual purchases, hold R1/R2 and R3. The board and assembly BOM say 2.2 kΩ and 330 Ω respectively. The workbook values and the listed manufacturer numbers point to 1 kΩ and 120 Ω.
+* Skip the SW4 workbook code CKN10723CT-ND (surface mount). Check K3-2235D-F1 against the custom through-hole pattern. For C2, check clearance for the assembly part C3338 (7.7 mm tall).
+* In parts review, verify the LCSC column mapped correctly and decide who fits U1 and U3 (blank codes). Check all selected parts, omissions, polarity and pin 1 in placement review.
+
+*Modified 2026-12-29 under [CERN-OHL-S-2.0](../LICENSE). We added this ordering note, synchronized U4/U5 sourcing fields in the two output sheets, PCB, CSV and workbook, and corrected the workbook heading and C1/C2 values. Original work by Scott Hanson.*
+
 ## [Part BOM](https://github.com/computergeek1507/PB_16/raw/master/PB_16v2_SMD/PB_16_BOM.ods)
 
 ## [Interactive BOM](https://computergeek1507.github.io/PB_16/PB_16v2_SMD/bom/ibom)
